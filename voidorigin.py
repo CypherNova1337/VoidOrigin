@@ -41,6 +41,7 @@ import threading
 import time
 from dataclasses import dataclass, field, asdict
 from typing import Iterable
+from urllib.parse import urljoin, urlsplit
 
 # --- Third-party dependencies (guarded so we can print a helpful message) ---
 _MISSING: list[str] = []
@@ -699,6 +700,13 @@ class Baseline:
     length: int = 0
     body: str = ""
     cert_names: set[str] = field(default_factory=set)
+    # Path of the page the baseline finally landed on, when redirects stayed on
+    # the target host ("/" -> "/en/"). Candidates are probed at the same path so
+    # the comparison is like for like.
+    path: str = "/"
+    # Absolute first-hop redirect target, when "/" redirects off-host
+    # (example.com -> www.example.com). An origin answers with the same one.
+    redirect: str | None = None
 
 
 _TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
@@ -723,6 +731,13 @@ def get_baseline(domain: str, con: Console, timeout: float) -> Baseline:
         bl = Baseline(ok=True, scheme=scheme, status=r.status_code,
                       title=_extract_title(body), length=len(body),
                       body=body[:20000])
+        final = urlsplit(r.url)
+        if (final.hostname or "").lower() == domain.lower():
+            bl.path = (final.path or "/") + (f"?{final.query}" if final.query else "")
+        elif r.history:
+            loc = r.history[0].headers.get("Location")
+            if loc:
+                bl.redirect = urljoin(url, loc)
         bl.cert_names = cert_names_for_host(domain, 443, timeout)
         con.vinfo(f"baseline via {scheme}: status={bl.status} "
                   f"title={bl.title!r} len={bl.length}")
@@ -768,16 +783,30 @@ def _cert_covers(names: set[str], domain: str) -> bool:
     for n in names:
         if n == domain:
             return True
-        if n.startswith("*.") and domain.endswith(n[1:]):
+        # A wildcard covers exactly one label: *.example.com matches
+        # a.example.com but not a.b.example.com (RFC 6125).
+        if (n.startswith("*.") and domain.endswith(n[1:])
+                and domain.count(".") == n.count(".")):
             return True
     return False
 
 
 def _similarity(a: str, b: str) -> float:
+    """Real sequence similarity of two bodies (0..1).
+
+    quick_ratio() alone only compares character counts, so two unrelated HTML
+    pages routinely score 0.6-0.8 and similar-sized pages from the same
+    framework can pass 0.9. It is still a valid upper bound, so it is used to
+    skip the full comparison when even the bound is below the lowest
+    threshold that matters.
+    """
     if not a or not b:
         return 0.0
     from difflib import SequenceMatcher
-    return SequenceMatcher(None, a, b).quick_ratio()
+    sm = SequenceMatcher(None, a, b, autojunk=False)
+    if sm.real_quick_ratio() < 0.60 or sm.quick_ratio() < 0.60:
+        return 0.0
+    return sm.ratio()
 
 
 def verify_origin(cand: Candidate, domain: str, baseline: Baseline,
@@ -788,6 +817,7 @@ def verify_origin(cand: Candidate, domain: str, baseline: Baseline,
     port = 443 if baseline.scheme == "https" else 80
     body = ""
     status = 0
+    location = None
     got = False
     try:
         if baseline.scheme == "https":
@@ -803,11 +833,14 @@ def verify_origin(cand: Candidate, domain: str, baseline: Baseline,
                 timeout=urllib3.Timeout(connect=timeout, read=timeout),
                 retries=False,
             )
-        resp = pool.request("GET", "/", headers={"Host": domain,
+        resp = pool.request("GET", baseline.path, headers={"Host": domain,
                             "User-Agent": DEFAULT_UA}, redirect=False,
                             preload_content=True)
         status = resp.status
         body = resp.data.decode("utf-8", "ignore")
+        if resp.headers.get("Location"):
+            location = urljoin(f"{baseline.scheme}://{domain}{baseline.path}",
+                               resp.headers["Location"])
         got = True
     except Exception as e:
         con.vinfo(f"{cand.ip}: direct probe failed ({type(e).__name__})")
@@ -845,6 +878,13 @@ def verify_origin(cand: Candidate, domain: str, baseline: Baseline,
         if status == baseline.status and 200 <= status < 400:
             score += 5
             reasons.append(f"status {status}")
+        # The live site redirects off-host (apex -> www); an origin for the
+        # domain gives the exact same redirect, which a stranger never would.
+        if (baseline.redirect and location and 300 <= status < 400
+                and location.rstrip("/") == baseline.redirect.rstrip("/")):
+            score += 60
+            content_matched = True
+            reasons.append("same redirect")
         if waf_block:
             reasons.append(f"WAF/edge block (status {status})")
 
