@@ -87,13 +87,14 @@ python3 voidorigin.py example.com
 Shodan often knows about hosts that were indexed before the site moved behind a
 CDN, which is exactly the history you're looking for.
 
-**Quiet the noise**
+**Check IPs you already have**
 
 ```bash
-python3 voidorigin.py example.com --no-brute --no-ct
+python3 voidorigin.py example.com --candidates ips.txt --no-brute --no-ct
 ```
 
-Useful when you already have candidates and only want the verification step.
+One IP per line, from Shodan, an ASN range, old DNS records or your own notes.
+With discovery switched off, VoidOrigin just verifies that list.
 
 **Look, but touch nothing**
 
@@ -112,6 +113,7 @@ DNS only — no outbound HTTP, no connections to the target.
 | `-o FILE` | — | Write full results as JSON |
 | `--csv FILE` | — | Write candidate rows as CSV |
 | `--json` | off | Print JSON to stdout instead of a report |
+| `--candidates FILE` | — | Extra IPs to verify, one per line |
 | `-w FILE` | bundled | Custom subdomain wordlist |
 | `-t` | `40` | Concurrent DNS and probe workers |
 | `--dns-timeout` | `5.0` | Per-query DNS timeout, in seconds |

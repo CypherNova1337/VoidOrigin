@@ -84,7 +84,7 @@ if _MISSING:
 
 urllib3.disable_warnings(InsecureRequestWarning)
 
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 
 DEFAULT_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -712,6 +712,32 @@ class Baseline:
 _TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
 
 
+_SCRIPT_STYLE_RE = re.compile(r"(?is)<(script|style)\b.*?</\1>")
+_TAG_RE = re.compile(r"(?s)<[^>]+>")
+_SPACE_RE = re.compile(r"\s+")
+
+
+def _visible_text(html: str) -> str:
+    """The words a visitor sees: no markup, scripts, styles or attributes."""
+    text = _SCRIPT_STYLE_RE.sub(" ", html)
+    text = _TAG_RE.sub(" ", text)
+    return _SPACE_RE.sub(" ", text).strip()
+
+
+def _page_similarity(a: str, b: str) -> float:
+    """Compare what two pages say rather than how they're built.
+
+    Sites on the same platform share almost all of their markup, so raw HTML
+    of two different shops scores ~0.9. Their visible text doesn't, while an
+    origin's text matches its front even when tokens or timestamps in the
+    markup change per request. Falls back to raw HTML for near-empty pages.
+    """
+    ta, tb = _visible_text(a), _visible_text(b)
+    if len(ta) >= 40 and len(tb) >= 40:
+        return _similarity(ta, tb)
+    return _similarity(a, b)
+
+
 def _extract_title(html: str) -> str | None:
     m = _TITLE_RE.search(html)
     if not m:
@@ -866,7 +892,7 @@ def verify_origin(cand: Candidate, domain: str, baseline: Baseline,
             score += 50
             content_matched = True
             reasons.append("title match")
-        ratio = _similarity(baseline.body, body[:20000])
+        ratio = _page_similarity(baseline.body, body[:20000])
         if ratio >= 0.90:
             score += 55
             content_matched = True
@@ -1024,6 +1050,12 @@ def run(args, domain: str, cdn: "CdnClassifier", con: "Console") -> dict:
     else:
         con.warn(f"no A/AAAA records for apex {domain}")
 
+    if getattr(args, "candidates", None):
+        added = load_candidate_ips(args.candidates, con)
+        for ip in added:
+            reg.add(ip, "candidates file")
+        con.good(f"{len(added)} IPs loaded from {args.candidates}")
+
     # MX (null-MX safe).
     mx_hosts = []
     for mx in dnsc.query(domain, "MX"):
@@ -1120,6 +1152,27 @@ def run(args, domain: str, cdn: "CdnClassifier", con: "Console") -> dict:
     return result
 
 
+def load_candidate_ips(path: str, con: "Console") -> list[str]:
+    """Read IPs (one per line, # comments allowed) and skip anything else."""
+    out, bad = [], 0
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                item = line.split("#", 1)[0].strip()
+                if not item:
+                    continue
+                try:
+                    out.append(str(ipaddress.ip_address(item)))
+                except ValueError:
+                    bad += 1
+    except OSError as e:
+        con.warn(f"could not read candidates file {path}: {e}")
+        return []
+    if bad:
+        con.warn(f"skipped {bad} lines in {path} that aren't IP addresses")
+    return list(dict.fromkeys(out))
+
+
 def build_result(domain, cands, base_ips, elapsed, fhash) -> dict:
     confirmed = sorted([c for c in cands if c.verified],
                        key=lambda c: -c.confidence)
@@ -1206,6 +1259,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Write candidate rows as CSV to FILE")
     p.add_argument("--json", action="store_true",
                    help="Print JSON results to stdout (implies --quiet console)")
+    p.add_argument("--candidates", metavar="FILE",
+                   help="File of extra IPs to check as possible origins, one per line "
+                        "(e.g. from Shodan, an ASN range or your own notes)")
     p.add_argument("-w", "--wordlist", metavar="FILE",
                    help="Custom subdomain wordlist (defaults to bundled list)")
     p.add_argument("-t", "--threads", type=int, default=40,
