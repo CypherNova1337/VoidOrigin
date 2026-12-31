@@ -1198,7 +1198,7 @@ def build_result(domain, cands, base_ips, elapsed, fhash) -> dict:
 def report(con: Console, result: dict, cands: list[Candidate], base_ips: set):
     line = "═" * 64
     print(f"\n{con.bold(line)}")
-    print(con.bold(f"  VOIDORIGIN REPORT — {result['target']}"))
+    print(con.bold(f"  VOIDORIGIN REPORT - {result['target']}"))
     print(con.dim(f"  {result['total_candidates']} candidate IPs in "
                   f"{result['elapsed_seconds']}s"))
     print(con.bold(line))
@@ -1228,9 +1228,9 @@ def report(con: Console, result: dict, cands: list[Candidate], base_ips: set):
     # Other non-CDN candidates that were not confirmed.
     others = [c for c in cands if not c.is_cdn and not c.verified]
     if others:
-        print(f"\n{con.yellow('Other non-CDN candidates (unconfirmed — investigate)')}")
+        print(f"\n{con.yellow('Other non-CDN candidates (unconfirmed - investigate)')}")
         for c in sorted(others, key=lambda x: (-x.confidence, x.ip)):
-            tag = f"{c.confidence}%" if c.confidence else "—"
+            tag = f"{c.confidence}%" if c.confidence else "-"
             print(f"  {c.ip:<24} {tag:<5} {c.org or '?'}")
             print(con.dim(f"      [{', '.join(sorted(c.sources))}]"
                           + (f"  ptr={c.ptr}" if c.ptr else "")))
